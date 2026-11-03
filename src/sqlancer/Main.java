@@ -19,6 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.beust.jcommander.JCommander;
@@ -107,20 +108,20 @@ public final class Main {
             }
         }
 
-        public StateLogger(String databaseName, DatabaseProvider<?, ?, ?> provider, MainOptions options) {
+        public StateLogger(String logName, DatabaseProvider<?, ?, ?> provider, MainOptions options) {
             File dir = new File(LOG_DIRECTORY, provider.getDBMSName());
             if (dir.exists() && !dir.isDirectory()) {
                 throw new AssertionError(dir);
             }
             ensureExistsAndIsEmpty(dir, provider);
-            loggerFile = new File(dir, databaseName + ".log");
+            loggerFile = new File(dir, logName + ".log");
             logEachSelect = options.logEachSelect();
             if (logEachSelect) {
-                curFile = new File(dir, databaseName + "-cur.log");
+                curFile = new File(dir, logName + "-cur.log");
             }
             logQueryPlan = options.logQueryPlan();
             if (logQueryPlan) {
-                queryPlanFile = new File(dir, databaseName + "-plan.log");
+                queryPlanFile = new File(dir, logName + "-plan.log");
             }
             this.useReducer = options.useReducer();
             if (useReducer) {
@@ -128,14 +129,14 @@ public final class Main {
                 if (!reduceFileDir.exists()) {
                     reduceFileDir.mkdir();
                 }
-                this.reduceFile = new File(reduceFileDir, databaseName + "-reduce.log");
+                this.reduceFile = new File(reduceFileDir, logName + "-reduce.log");
             }
             if (options.serializeReproduceState()) {
                 File reproduceFileDir = new File(dir, "reproduce");
                 if (!reproduceFileDir.exists()) {
                     reproduceFileDir.mkdir();
                 }
-                reproduceFilePath = new File(reproduceFileDir, databaseName + ".ser").toPath();
+                reproduceFilePath = new File(reproduceFileDir, logName + ".ser").toPath();
             }
             this.databaseProvider = provider;
         }
@@ -405,15 +406,22 @@ public final class Main {
         private final MainOptions options;
         private final O command;
         private final String databaseName;
+        private final String logName;
         private StateLogger logger;
         private StateToReproduce stateToRepro;
         private final Randomly r;
 
         public DBMSExecutor(DatabaseProvider<G, O, C> provider, MainOptions options, O dbmsSpecificOptions,
                 String databaseName, Randomly r) {
+            this(provider, options, dbmsSpecificOptions, databaseName, databaseName, r);
+        }
+
+        public DBMSExecutor(DatabaseProvider<G, O, C> provider, MainOptions options, O dbmsSpecificOptions,
+                String databaseName, String logName, Randomly r) {
             this.provider = provider;
             this.options = options;
             this.databaseName = databaseName;
+            this.logName = logName;
             this.command = dbmsSpecificOptions;
             this.r = r;
         }
@@ -442,7 +450,7 @@ public final class Main {
             stateToRepro = provider.getStateToReproduce(databaseName);
             stateToRepro.seedValue = r.getSeed();
             state.setState(stateToRepro);
-            logger = new StateLogger(databaseName, provider, options);
+            logger = new StateLogger(logName, provider, options);
             state.setRandomly(r);
             state.setDatabaseName(databaseName);
             state.setMainOptions(options);
@@ -491,7 +499,7 @@ public final class Main {
                     newGlobalState.setMainOptions(options);
                     newGlobalState.setDbmsSpecificOptions(command);
                     QueryManager<C> newManager = new QueryManager<>(newGlobalState);
-                    newGlobalState.setStateLogger(new StateLogger(databaseName, provider, options));
+                    newGlobalState.setStateLogger(new StateLogger(logName, provider, options));
                     newGlobalState.setManager(newManager);
 
                     Reducer<G> reducer = new StatementReducer<>(provider);
@@ -519,7 +527,7 @@ public final class Main {
             stateToRepro = provider.getStateToReproduce(databaseName);
             stateToRepro.seedValue = seed;
             state.setState(stateToRepro);
-            logger = new StateLogger(databaseName, provider, options);
+            logger = new StateLogger(logName, provider, options);
             Randomly r = new Randomly(seed);
             state.setRandomly(r);
             state.setDatabaseName(databaseName);
@@ -561,11 +569,15 @@ public final class Main {
             return command;
         }
 
-        @SuppressWarnings("unchecked")
         public DBMSExecutor<G, O, C> getDBMSExecutor(String databaseName, Randomly r) {
+            return getDBMSExecutor(databaseName, databaseName, r);
+        }
+
+        @SuppressWarnings("unchecked")
+        public DBMSExecutor<G, O, C> getDBMSExecutor(String databaseName, String logName, Randomly r) {
             try {
                 return new DBMSExecutor<G, O, C>(provider.getClass().getDeclaredConstructor().newInstance(), options,
-                        command, databaseName, r);
+                        command, databaseName, logName, r);
             } catch (Exception e) {
                 throw new AssertionError(e);
             }
@@ -626,6 +638,10 @@ public final class Main {
         }
 
         ExecutorService execService = Executors.newFixedThreadPool(options.getNumberConcurrentThreads());
+        // Database names belong to pool workers so retries also reuse the provider's cleanup.
+        AtomicInteger nextDatabaseId = new AtomicInteger();
+        ThreadLocal<String> workerDatabaseName = ThreadLocal
+                .withInitial(() -> options.getDatabasePrefix() + nextDatabaseId.getAndIncrement());
         DBMSExecutorFactory<?, ?, ?> executorFactory = nameToProvider.get(jc.getParsedCommand());
 
         if (options.performConnectionTest()) {
@@ -642,7 +658,7 @@ public final class Main {
         final AtomicBoolean someOneFails = new AtomicBoolean(false);
 
         for (int i = 0; i < options.getTotalNumberTries(); i++) {
-            final String databaseName = options.getDatabasePrefix() + i;
+            final String logName = options.getDatabasePrefix() + i;
             final long seed;
             if (options.getRandomSeed() == -1) {
                 seed = System.currentTimeMillis() + i;
@@ -653,19 +669,19 @@ public final class Main {
 
                 @Override
                 public void run() {
-                    Thread.currentThread().setName(databaseName);
-                    runThread(databaseName);
+                    Thread.currentThread().setName(logName);
+                    runThread(workerDatabaseName.get(), logName);
                 }
 
-                private void runThread(final String databaseName) {
+                private void runThread(final String databaseName, final String logName) {
                     Randomly r = new Randomly(seed);
                     try {
                         int maxNrDbs = options.getMaxGeneratedDatabases();
                         // run without a limit if maxNrDbs == -1
                         for (int i = 0; i < maxNrDbs || maxNrDbs == -1; i++) {
                             String postfix = options.keepLogs() ? "_" + i : "";
-                            Boolean continueRunning = run(options, execService, executorFactory, r,
-                                    databaseName + postfix);
+                            Boolean continueRunning = run(options, execService, executorFactory, r, databaseName,
+                                    logName + postfix);
                             if (!continueRunning) {
                                 someOneFails.set(true);
                                 break;
@@ -680,8 +696,9 @@ public final class Main {
                 }
 
                 private boolean run(MainOptions options, ExecutorService execService,
-                        DBMSExecutorFactory<?, ?, ?> executorFactory, Randomly r, final String databaseName) {
-                    DBMSExecutor<?, ?, ?> executor = executorFactory.getDBMSExecutor(databaseName, r);
+                        DBMSExecutorFactory<?, ?, ?> executorFactory, Randomly r, final String databaseName,
+                        final String logName) {
+                    DBMSExecutor<?, ?, ?> executor = executorFactory.getDBMSExecutor(databaseName, logName, r);
                     try {
                         executor.run();
                         return true;
