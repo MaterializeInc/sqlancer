@@ -21,7 +21,7 @@ public class MaterializeBinaryComparisonOperation
             @Override
             public MaterializeConstant getExpectedValue(MaterializeConstant leftVal, MaterializeConstant rightVal) {
                 MaterializeConstant isEquals = leftVal.isEquals(rightVal);
-                if (isEquals.isBoolean()) {
+                if (isEquals != null && isEquals.isBoolean()) {
                     return MaterializeConstant.createBooleanConstant(!isEquals.asBoolean());
                 }
                 return isEquals;
@@ -39,7 +39,7 @@ public class MaterializeBinaryComparisonOperation
             @Override
             public MaterializeConstant getExpectedValue(MaterializeConstant leftVal, MaterializeConstant rightVal) {
                 MaterializeConstant lessThan = leftVal.isLessThan(rightVal);
-                if (lessThan.isBoolean() && !lessThan.asBoolean()) {
+                if (lessThan != null && lessThan.isBoolean() && !lessThan.asBoolean()) {
                     return leftVal.isEquals(rightVal);
                 } else {
                     return lessThan;
@@ -50,10 +50,16 @@ public class MaterializeBinaryComparisonOperation
             @Override
             public MaterializeConstant getExpectedValue(MaterializeConstant leftVal, MaterializeConstant rightVal) {
                 MaterializeConstant equals = leftVal.isEquals(rightVal);
+                if (equals == null) {
+                    return null;
+                }
                 if (equals.isBoolean() && equals.asBoolean()) {
                     return MaterializeConstant.createFalse();
                 } else {
                     MaterializeConstant applyLess = leftVal.isLessThan(rightVal);
+                    if (applyLess == null) {
+                        return null;
+                    }
                     if (applyLess.isNull()) {
                         return MaterializeConstant.createNullConstant();
                     }
@@ -66,10 +72,16 @@ public class MaterializeBinaryComparisonOperation
             @Override
             public MaterializeConstant getExpectedValue(MaterializeConstant leftVal, MaterializeConstant rightVal) {
                 MaterializeConstant equals = leftVal.isEquals(rightVal);
+                if (equals == null) {
+                    return null;
+                }
                 if (equals.isBoolean() && equals.asBoolean()) {
                     return MaterializeConstant.createTrue();
                 } else {
                     MaterializeConstant applyLess = leftVal.isLessThan(rightVal);
+                    if (applyLess == null) {
+                        return null;
+                    }
                     if (applyLess.isNull()) {
                         return MaterializeConstant.createNullConstant();
                     }
@@ -90,6 +102,7 @@ public class MaterializeBinaryComparisonOperation
             this.textRepresentation = textRepresentation;
         }
 
+        // Returns null when the result cannot be computed, as for float and decimal constants.
         public abstract MaterializeConstant getExpectedValue(MaterializeConstant leftVal, MaterializeConstant rightVal);
 
         public static MaterializeBinaryComparisonOperator getRandom() {

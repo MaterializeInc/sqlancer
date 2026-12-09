@@ -93,6 +93,7 @@ public final class MaterializeCommon {
         errors.add("cannot be matched");
         errors.add("clause must have type"); // "not" in having doesn't work
         errors.add("argument must have type"); // "not" in having doesn't work
+        errors.add("must have type boolean, not type"); // MAX(NULL) IS TRUE in an IN list
         errors.add("CAST does not support casting from");
         errors.add("aggregate functions are not allowed in");
         errors.add("only defined for finite arguments");
